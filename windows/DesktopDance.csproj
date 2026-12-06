@@ -2,11 +2,14 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net11.0-windows</TargetFramework>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PublishAot>true</PublishAot>
     <SelfContained>true</SelfContained>
     <NativeDebugSymbols>false</NativeDebugSymbols>
+    <!-- .NET 11 会根据 DebugType 启用原生符号；Release 默认不生成 PDB。 -->
+    <DebugType Condition="'$(Configuration)' == 'Release' and '$(NativeDebugSymbols)' != 'true'">none</DebugType>
+    <OptimizationPreference>Size</OptimizationPreference>
     <Nullable>enable</Nullable>
     <LangVersion>12</LangVersion>
     <ImplicitUsings>disable</ImplicitUsings>

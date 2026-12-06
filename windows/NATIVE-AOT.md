@@ -1,12 +1,13 @@
 # Windows Native AOT
 
-Windows 版统一使用 Native AOT、Win32 控件、GDI+ 和显式 COM。项目默认设置 `PublishAot=true`、`win-x64` 和自包含发布；全部 C# 代码在 `src/` 中维护。
+Windows 版统一使用 .NET 11 Native AOT、Win32 控件、GDI+ 和显式 COM。项目默认设置 `PublishAot=true`、`win-x64`、自包含发布和 `OptimizationPreference=Size`；全部 C# 代码在 `src/` 中维护。
 控制面板采用白底紧凑布局、灰色矩形滑块、灰色小标题和加粗 Esc 提示，并按语言及状态文字自动调整窗口大小。
 本机实际测试结果及未验证项见 [NATIVE-AOT-TEST-RESULTS.md](NATIVE-AOT-TEST-RESULTS.md)。
 
 ## 构建
 
-需要 Windows x64、.NET 8 SDK，以及 Visual Studio 2022 / Build Tools 的 **Desktop development with C++** 工作负载（包含 MSVC x64 工具和 Windows SDK）。
+需要 Windows x64、.NET 11 SDK，以及 Visual Studio / Build Tools 的 **Desktop development with C++** 工作负载（包含 MSVC x64 工具和 Windows SDK）。
+仓库根目录的 `global.json` 使用 SDK 11.0.100，允许同一 SDK 功能版本带内的补丁更新，不使用预览 SDK；CI 使用同一配置。
 
 在仓库根目录执行：
 
@@ -22,7 +23,11 @@ dotnet publish windows/DesktopDance.csproj -c Release -o windows/artifacts/nativ
 
 产物为 `windows/artifacts/native/DesktopDance.exe`，不需要安装 .NET，不需要解包托管运行库。
 PDB 默认不随产物发布；需要原生调试符号时传入 `-p:NativeDebugSymbols=true`。
+Release 默认设置 `DebugType=none`，避免 .NET 11 根据托管调试设置重新开启原生符号；显式开启原生符号时保留调试支持。
 原生版当前只验证了 `win-x64`，未验证 Windows ARM64。
+
+默认以体积为优先优化。当前本机产物约 2.96 MiB，比相同源码的 .NET 8 默认配置减少约 12.5%；这只是本项目实测值。
+需要比较默认均衡优化时，可在发布命令中传入 `-p:OptimizationPreference=Balanced`。
 
 项目不包含桌面 UI 框架或第三方音频包，不使用 `PublishSingleFile`、压缩或运行库自解压参数。
 

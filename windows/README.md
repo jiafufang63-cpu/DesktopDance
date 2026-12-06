@@ -17,7 +17,7 @@
 
 1. 点这里直接下载：[DesktopDance-win.exe](https://github.com/jiafufang63-cpu/DesktopDance/releases/download/win-v1.0/DesktopDance-win.exe)
    （或者到本仓库的 [Releases](https://github.com/jiafufang63-cpu/DesktopDance/releases) 页面找 `DesktopDance-win.exe`）。
-2. 当前源码生成的原生 exe 约 3.4 MiB，**不用**另外安装 .NET。放在哪个文件夹都行；在线 Release 会在后续 CI 构建测试通过并上传后更新。
+2. 当前源码生成的 .NET 11 原生 exe 约 3.0 MiB，**不用**另外安装 .NET。放在哪个文件夹都行；在线 Release 会在后续 CI 构建测试通过并上传后更新。
 
 ## 第一次打开
 
@@ -103,7 +103,7 @@ Windows 版目前只在作者的一台 Windows 10 笔记本上跑过。下面这
 
 ## 从源码构建
 
-Windows 版使用 C#、Win32 控件、GDI+ 和 WASAPI，默认发布为 Native AOT。需要 Windows x64、.NET 8 SDK，以及包含 MSVC x64 和 Windows SDK 的 C++ Build Tools。
+Windows 版使用 C#、Win32 控件、GDI+ 和 WASAPI，默认发布为 .NET 11 Native AOT，并采用体积优先优化。需要 Windows x64、.NET 11 SDK，以及包含 MSVC x64 和 Windows SDK 的 C++ Build Tools；SDK 版本由仓库根目录的 `global.json` 指定。
 
 在仓库根目录执行：
 
