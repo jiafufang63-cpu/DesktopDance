@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Media;
-using System.Windows.Threading;
 
 namespace DesktopDance
 {
@@ -16,12 +14,12 @@ namespace DesktopDance
         {
             var th = new Thread(() =>
             {
-                try { work(); }
-                catch (Exception ex) { Log.Write("后台任务出错：" + ex); }
-                finally
+                try
                 {
-                    try { Dispatcher.CurrentDispatcher.InvokeShutdown(); } catch { }
+                    using var com = new ComApartment();
+                    work();
                 }
+                catch (Exception ex) { Log.Write("后台任务出错：" + ex); }
             });
             th.SetApartmentState(ApartmentState.STA);
             th.IsBackground = true;
