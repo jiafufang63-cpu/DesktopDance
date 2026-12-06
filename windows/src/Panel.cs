@@ -1,403 +1,362 @@
 using System;
 using System.Collections.Generic;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Interop;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Threading;
+using System.Runtime.InteropServices;
+using System.Text;
 
-namespace DesktopDance
+namespace DesktopDance;
+
+public sealed class PanelWindow : NativeWindow
 {
-    /// <summary>左下角的小控制窗口。上面所有的字都有中文 / English 两套，在最下面的「语言」里切换，立刻生效。</summary>
-    public sealed class PanelWindow : Window
+    public const int StartId = 101, PauseId = 102, RestoreId = 103, ModeId = 104, AutoId = 105,
+        BallId = 106, MusicId = 107, SpeedId = 108, AmpId = 109, CountId = 110,
+        NamesId = 111, HideId = 112, LanguageId = 113, CountLabelId = 114, StatusId = 115;
+    readonly DanceController controller;
+    readonly Settings settings;
+    readonly Dictionary<int, nint> controls = new();
+    readonly Dictionary<int, string[]> choices = new();
+    readonly nint font, smallFont, hintFont;
+    readonly double scale;
+    bool updating, captureUnsupported, closed;
+    const uint WindowStyle = 0x00ca0000, ExtendedStyle = 0x00010008;
+    int clientWidth, statusY, statusHeight;
+    public event Action? Closed;
+    public PanelWindow(DanceController controller, Settings settings)
     {
-        readonly DanceController c;
-        readonly Settings settings;
-        readonly Button startBtn = new Button();
-        readonly Button pauseBtn = new Button();
-        readonly Button restoreBtn = new Button();
-        readonly ComboBox modeBox = new ComboBox();
-        readonly CheckBox autoChk = new CheckBox();
-        readonly ComboBox ballBox = new ComboBox();
-        readonly CheckBox sysChk = new CheckBox();
-        readonly Slider speedSlider = new Slider { Minimum = 0.5, Maximum = 2, Value = 1 };
-        readonly Slider ampSlider = new Slider { Minimum = 0.3, Maximum = 2, Value = 1 };
-        readonly Slider countSlider = new Slider { Minimum = 12, Maximum = 96, Value = 48, IsSnapToTickEnabled = true, TickFrequency = 1 };
-        readonly TextBlock countLabel = new TextBlock { Text = "48", Width = 22, VerticalAlignment = VerticalAlignment.Center };
-        readonly CheckBox labelChk = new CheckBox();
-        readonly CheckBox hideChk = new CheckBox { FontSize = 11 };
-        readonly ComboBox langBox = new ComboBox();
-        readonly TextBlock hint = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap };
-        readonly TextBlock status = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 11, Foreground = Brushes.DimGray };
-        // 两个长句子的勾选项：字放在会自动换行的文本块里，英文比窗口宽时折成两行而不是被截掉
-        readonly TextBlock sysText = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        readonly TextBlock hideText = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        // 每一行左边的小标题（模式 / 舞台 / …）
-        readonly TextBlock capMode = Caption(), capBall = Caption(), capSpeed = Caption(),
-                           capAmp = Caption(), capCount = Caption(), capLang = Caption();
-        bool updating;
-        bool hideUnsupported;
-
-        public PanelWindow(DanceController controller, Settings settings)
+        this.controller = controller; this.settings = settings;
+        var sc = ScreenInfo.Read();
+        scale = sc.Scale;
+        int Px(double value) => (int)Math.Round(value * scale);
+        int w = Px(340), h = Px(380);
+        Create("DesktopDance", WindowStyle, ExtendedStyle,
+            sc.WorkX + Px(16), Math.Max(sc.WorkY, sc.WorkY + sc.WorkH - h - Px(16)), w, h);
+        font = Native.CreateFontW(-Px(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
+        smallFont = Native.CreateFontW(-Px(11), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
+        hintFont = Native.CreateFontW(-Px(11), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Microsoft YaHei UI");
+        Add(StartId, "BUTTON", "", 0x10001, 16, 14, 76, 26);
+        Add(PauseId, "BUTTON", "", 0x10000, 100, 14, 76, 26);
+        Add(RestoreId, "BUTTON", "", 0x10000, 184, 14, 76, 26);
+        Caption(201, 48); Add(ModeId, "COMBOBOX", "", 0x210003, 54, 48, 110, 220);
+        Add(AutoId, "BUTTON", "", 0x10003, 174, 48, 134, 22);
+        Caption(202, 80); Add(BallId, "COMBOBOX", "", 0x210003, 54, 80, 250, 260);
+        Add(MusicId, "BUTTON", "", 0x12003, 16, 110, 292, 22);
+        Caption(203, 134); AddSlider(SpeedId, 0.5, 2, 1, 134, 254);
+        Caption(204, 160); AddSlider(AmpId, 0.3, 2, 1, 160, 254);
+        Caption(205, 186); AddSlider(CountId, 12, 96, 48, 186, 154);
+        Add(CountLabelId, "STATIC", "48", 0, 214, 188, 22, 22);
+        Add(NamesId, "BUTTON", "", 0x10003, 244, 186, 64, 22);
+        Add(HideId, "BUTTON", "", 0x12003, 16, 212, 292, 22);
+        Caption(206, 242); Add(LanguageId, "COMBOBOX", "", 0x210003, 54, 242, 110, 120);
+        Add(207, "STATIC", "", 0, 16, 274, 292, 18);
+        Add(StatusId, "STATIC", "", 0, 16, 298, 292, 50);
+        Native.SendMessage(controls[HideId], 0x30, smallFont, 1);
+        Native.SendMessage(controls[StatusId], 0x30, smallFont, 1);
+        Native.SendMessage(controls[207], 0x30, hintFont, 1);
+        controller.Changed += Refresh;
+        controller.CatalogChanged += ReloadBallMenu;
+        DisplayChanged += () =>
         {
-            c = controller;
-            this.settings = settings;
-            Title = "DesktopDance";
-            Width = 340;
-            SizeToContent = SizeToContent.Height;
-            ResizeMode = ResizeMode.CanMinimize;
-            Topmost = true;
-            ShowInTaskbar = true;
-            WindowStartupLocation = WindowStartupLocation.Manual;
-            FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
-            FontSize = 12;
-            Build();
-            ApplyLanguage();
-            Loaded += (s, e) => { PlaceBottomLeft(); ApplyCaptureVisibility(); };
-            Closed += (s, e) =>
-            {
-                Log.Write("控制窗口被关闭，恢复桌面并退出");
-                c.EmergencyRestore();
-                Application.Current?.Shutdown();
-            };
-            c.Changed += Refresh;
-            c.CatalogChanged += ReloadBallMenu;
-            ReloadBallMenu();
-            Refresh();
-        }
-
-        static FrameworkElement Row(params UIElement[] children)
-        {
-            var p = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 9) };
-            foreach (UIElement ch in children) p.Children.Add(ch);
-            return p;
-        }
-
-        static TextBlock Caption() =>
-            new TextBlock { Width = 38, Foreground = Brushes.Gray, VerticalAlignment = VerticalAlignment.Center };
-
-        static FrameworkElement SliderRow(TextBlock cap, Slider slider, params UIElement[] tail)
-        {
-            var g = new DockPanel { Margin = new Thickness(0, 0, 0, 9), LastChildFill = true };
-            DockPanel.SetDock(cap, Dock.Left);
-            g.Children.Add(cap);
-            for (int i = tail.Length - 1; i >= 0; i--)
-            {
-                DockPanel.SetDock(tail[i], Dock.Right);
-                g.Children.Add(tail[i]);
-            }
-            slider.VerticalAlignment = VerticalAlignment.Center;
-            g.Children.Add(slider);
-            return g;
-        }
-
-        /// <summary>搭控件、接事件。这里不写任何给人看的字——字都在 ApplyLanguage 里，换语言时重填一遍。</summary>
-        void Build()
-        {
-            foreach (Button b in new[] { startBtn, pauseBtn, restoreBtn })
-            {
-                b.Padding = new Thickness(12, 4, 12, 4);
-                b.Margin = new Thickness(0, 0, 8, 0);
-                b.MinWidth = 76;
-            }
-            startBtn.IsDefault = true;
-            startBtn.Click += (s, e) => c.Start();
-            pauseBtn.Click += (s, e) => c.TogglePause();
-            restoreBtn.Click += (s, e) => c.Stop(true);
-
-            modeBox.Width = 110;
-            modeBox.Margin = new Thickness(0, 0, 10, 0);
-            modeBox.SelectionChanged += (s, e) =>
-            {
-                if (updating) return;
-                int i = modeBox.SelectedIndex;
-                if (i >= 0 && i < DanceModes.All.Length) c.Mode = DanceModes.All[i];
-                Refresh();
-            };
-            autoChk.VerticalAlignment = VerticalAlignment.Center;
-            autoChk.Click += (s, e) => { c.AutoSwitch = autoChk.IsChecked == true; Refresh(); };
-
-            // 以前这里有一行「舞台」（全屏 / 9:16 竖屏 + 取景框），已经拿掉：固定用全屏。
-            // 竖屏排版的代码还在 DanceController.Portrait / Choreographer 里，只是界面上不再露出。
-
-            ballBox.Width = 250;
-            ballBox.SelectionChanged += (s, e) =>
-            {
-                if (updating) return;
-                int i = ballBox.SelectedIndex;
-                c.BallName = i <= 0 ? "" : (ballBox.SelectedItem as string ?? "");
-                this.settings.BallName = c.BallName;
-                this.settings.Save();
-            };
-
-            sysChk.Content = sysText;
-            sysChk.Margin = new Thickness(0, 0, 0, 9);
-            sysChk.Click += (s, e) =>
-            {
-                c.UseSystemAudio = sysChk.IsChecked == true;
-                this.settings.FollowSystemAudio = c.UseSystemAudio;
-                this.settings.Save();
-                Refresh();
-            };
-
-            speedSlider.ValueChanged += (s, e) => { if (!updating) c.Speed = speedSlider.Value; };
-            ampSlider.ValueChanged += (s, e) => { if (!updating) c.Amp = ampSlider.Value; };
-            countSlider.ValueChanged += (s, e) =>
-            {
-                if (updating) return;
-                int n = (int)Math.Round(countSlider.Value);
-                if (n != c.TargetCount) { c.TargetCount = n; ReloadBallMenu(); }
-                countLabel.Text = n.ToString();
-                Refresh();
-            };
-            countLabel.Margin = new Thickness(6, 0, 8, 0);
-            labelChk.VerticalAlignment = VerticalAlignment.Center;
-            labelChk.Click += (s, e) => { c.ShowLabels = labelChk.IsChecked == true; Refresh(); };
-
-            hideChk.Content = hideText;
-            hideChk.Margin = new Thickness(0, 0, 0, 9);
-            hideChk.IsChecked = settings.HidePanelFromCapture;
-            hideChk.Click += (s, e) =>
-            {
-                this.settings.HidePanelFromCapture = hideChk.IsChecked == true;
-                this.settings.Save();
-                ApplyCaptureVisibility();
-                Refresh();
-            };
-
-            // 语言：两项的名字不翻译，谁都认得出自己的那一项
-            langBox.Items.Add("中文");
-            langBox.Items.Add("English");
-            langBox.Width = 110;
-            langBox.SelectionChanged += (s, e) =>
-            {
-                if (updating) return;
-                SetLanguage(langBox.SelectedIndex == 1 ? Lang.En : Lang.Zh);
-            };
-
-            var stack = new StackPanel { Margin = new Thickness(16, 14, 16, 14) };
-            stack.Children.Add(Row(startBtn, pauseBtn, restoreBtn));
-            stack.Children.Add(Row(capMode, modeBox, autoChk));
-            stack.Children.Add(Row(capBall, ballBox));
-            stack.Children.Add(sysChk);
-            stack.Children.Add(SliderRow(capSpeed, speedSlider));
-            stack.Children.Add(SliderRow(capAmp, ampSlider));
-            stack.Children.Add(SliderRow(capCount, countSlider, countLabel, labelChk));
-            stack.Children.Add(hideChk);
-            stack.Children.Add(Row(capLang, langBox));
-            stack.Children.Add(hint);
-            stack.Children.Add(status);
-            Content = stack;
-        }
-
-        /// <summary>
-        /// 按当前语言把所有固定的字填一遍（按钮、小标题、勾选项、模式名、鼠标悬停提示）。
-        /// 只换字和几个宽度，不碰任何设置，也不触发任何动作——跳舞中切换不会打断跳舞。
-        /// 英文和 Mac 版用同一套措辞。
-        /// </summary>
-        void ApplyLanguage()
-        {
-            updating = true;
-            try
-            {
-                bool zh = L.Current == Lang.Zh;
-                // 英文的小标题更长（Language），窗口和小标题都放宽一点
-                Width = zh ? 340 : 360;
-                foreach (TextBlock cap in new[] { capMode, capBall, capSpeed, capAmp, capCount, capLang }) cap.Width = zh ? 38 : 62;
-                ballBox.Width = zh ? 250 : 236;
-
-                pauseBtn.Content = L.T("暂停", "Pause");
-                restoreBtn.Content = L.T("恢复桌面", "Restore");
-                autoChk.Content = L.T("自动切换", "Auto switch");
-                labelChk.Content = L.T("图标名称", "Names");
-                sysText.Text = L.T("跟着电脑正在播放的音乐跳", "Follow the music playing on this PC");
-                hideText.Text = L.T("截屏 / 录屏时隐藏本窗口", "Hide this window from screenshots / recordings");
-                hint.Text = L.T("Esc：立刻恢复桌面", "Press Esc to restore instantly");
-
-                capMode.Text = L.T("模式", "Mode");
-                capBall.Text = L.T("篮球", "Ball");
-                capSpeed.Text = L.T("速度", "Speed");
-                capAmp.Text = L.T("幅度", "Size");
-                capCount.Text = L.T("数量", "Number");
-                capLang.Text = L.T("语言", "Language");
-
-                ballBox.ToolTip = L.T("「打篮球」模式里用哪个图标当篮球", "Which icon plays the ball in Basketball mode");
-                sysChk.ToolTip = L.T("勾上：听电脑正在播的声音（网易云、抖音、浏览器都行）打拍子，不用麦克风。不勾或没声音：用内置 120 拍",
-                                     "Ticked: follows the beat of whatever this PC is playing (music app, video, browser); no microphone is used. Unticked or silent: uses a built-in 120 BPM beat");
-                hideChk.ToolTip = L.T("勾上后，本窗口不会出现在截图和录屏里（跳舞的图标不受影响）",
-                                      "When ticked, this window is left out of screenshots and recordings (the dancing icons are not affected)");
-
-                // 模式名换一遍。updating 开着，所以这里的清空 / 重选不会被当成「用户换了模式」
-                modeBox.Items.Clear();
-                foreach (DanceMode m in DanceModes.All) modeBox.Items.Add(DanceModes.Title(m));
-                modeBox.SelectedIndex = Array.IndexOf(DanceModes.All, c.Mode);
-                langBox.SelectedIndex = zh ? 0 : 1;
-            }
-            finally { updating = false; }
-        }
-
-        /// <summary>换语言：记住选择，把窗口上的字全部换掉。不重启、不重建窗口、不动舞台。</summary>
-        void SetLanguage(Lang lang)
-        {
-            if (lang == L.Current) return;
-            L.Current = lang;
-            settings.Language = L.Code(lang);
-            settings.Save();
-            Log.Write("界面语言改为：" + (lang == Lang.Zh ? "中文" : "English"));
-            ApplyLanguage();
-            ReloadBallMenu();
-            Refresh();
-            // 换了语言窗口可能变高一点：要是底边掉到任务栏下面去了，往上挪回来（没掉下去就不动它）
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(KeepOnScreen));
-        }
-
-        /// <summary>只给实跑测试用：和用户在「语言」下拉里选了一项是同一条路。</summary>
-        public void SelfTestSwitchLanguage(Lang lang) => SetLanguage(lang);
-
-        /// <summary>只给实跑测试用：窗口上真正的那些控件。测试像人一样去点、去选、去拖它们，再看程序有没有照办。</summary>
-        public sealed class TestHandles
-        {
-            public Button Start = null!, Pause = null!, Restore = null!;
-            public ComboBox Mode = null!, Ball = null!, Language = null!;
-            public CheckBox Auto = null!, FollowMusic = null!, Names = null!, Hide = null!;
-            public Slider Speed = null!, Amp = null!, Count = null!;
-            public TextBlock CountLabel = null!, Status = null!;
-            public Settings Settings = null!;
-        }
-
-        public TestHandles SelfTestHandles() => new TestHandles
-        {
-            Start = startBtn, Pause = pauseBtn, Restore = restoreBtn,
-            Mode = modeBox, Ball = ballBox, Language = langBox,
-            Auto = autoChk, FollowMusic = sysChk, Names = labelChk, Hide = hideChk,
-            Speed = speedSlider, Amp = ampSlider, Count = countSlider,
-            CountLabel = countLabel, Status = status,
-            Settings = settings,
+            if (controller.State != DanceState.Idle)
+                controller.EmergencyRestore(new Msg("屏幕设置变了，已恢复桌面", "Display settings changed; restored the desktop"));
         };
-
-        /// <summary>放在主屏左下角（任务栏上方），不挡队形。</summary>
-        void PlaceBottomLeft()
+        ApplyLanguage();
+        ReloadBallMenu();
+        SetChecked(HideId, settings.HidePanelFromCapture);
+        Refresh();
+        ApplyCaptureVisibility();
+    }
+    void Add(int id, string cls, string text, uint style, int x, int y, int w, int h)
+    {
+        int Px(int n) => (int)Math.Round(n * scale);
+        if (cls == "STATIC") style |= 0x80; // SS_NOPREFIX: display '&' literally
+        nint handle = Native.CreateWindowEx(0, cls, text, 0x50000000 | style, Px(x), Px(y), Px(w), Px(h), Handle, id, Native.GetModuleHandle(null), 0);
+        if (handle == 0) throw new System.ComponentModel.Win32Exception();
+        controls.Add(id, handle);
+        Native.SendMessage(handle, 0x30, font, 1);
+    }
+    int Px(double value) => (int)Math.Round(value * scale);
+    void Caption(int id, int y) => Add(id, "STATIC", "", 0, 16, y + 3, 38, 22);
+    void AddSlider(int id, double min, double max, double value, int y, int width)
+    {
+        Add(id, "msctls_trackbar32", "", 0x10050, 54, y, width, 22); // no ticks; fixed rectangular thumb
+        Native.SendMessage(controls[id], 0x41b, Px(18), 0);
+        int lo = (int)(min * 100), hi = (int)(max * 100);
+        Native.SendMessage(controls[id], 0x406, 1, (nint)(lo | hi << 16)); // TBM_SETRANGE
+        SetSlider(id, value);
+    }
+    public nint Control(int id) => controls[id];
+    public string Text(int id)
+    {
+        var sb = new StringBuilder(4096);
+        Native.GetWindowText(controls[id], sb, sb.Capacity);
+        return sb.ToString();
+    }
+    public bool Checked(int id) => Native.SendMessage(controls[id], 0xf0, 0, 0) == 1;
+    public void SetChecked(int id, bool value) => Native.SendMessage(controls[id], 0xf1, value ? 1 : 0, 0);
+    public int Selection(int id) => (int)Native.SendMessage(controls[id], 0x147, 0, 0);
+    public void SetSelection(int id, int index) => Native.SendMessage(controls[id], 0x14e, index, 0);
+    public double SliderValue(int id) => (int)Native.SendMessage(controls[id], 0x400, 0, 0) / 100.0;
+    public void SetSlider(int id, double value) => Native.SendMessage(controls[id], 0x405, 1, (nint)(int)Math.Round(value * 100));
+    void Text(int id, string text) => Native.SetWindowText(controls[id], text);
+    void Items(int id, string[] values, int selected)
+    {
+        choices[id] = values;
+        Native.SendMessage(controls[id], 0x14b, 0, 0);
+        foreach (string value in values) Native.SendText(controls[id], 0x143, 0, value);
+        SetSelection(id, selected);
+    }
+    public void Show()
+    {
+        var screen = ScreenInfo.Read();
+        Native.GetWindowRect(Handle, out RECT bounds);
+        Native.SetWindowPos(Handle, 0, screen.WorkX + Px(16),
+            Math.Max(screen.WorkY, screen.WorkY + screen.WorkH - (bounds.Bottom - bounds.Top) - Px(16)),
+            0, 0, Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+        Native.ShowWindow(Handle, 5);
+        // SetWindowPos also makes the panel visible when STARTUPINFO requests SW_HIDE.
+        Native.SetWindowPos(Handle, (nint)(-1), 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | 0x40);
+        Native.UpdateWindow(Handle);
+    }
+    void ApplyLanguage()
+    {
+        updating = true;
+        try
         {
-            Rect wa = SystemParameters.WorkArea;
-            Left = wa.Left + 16;
-            Top = Math.Max(wa.Top, wa.Bottom - ActualHeight - 16);
+            Text(PauseId, L.T("暂停", "Pause")); Text(RestoreId, L.T("恢复桌面", "Restore"));
+            Text(AutoId, L.T("自动切换", "Auto switch")); Text(NamesId, L.T("图标名称", "Names"));
+            Text(MusicId, L.T("跟着电脑正在播放的音乐跳", "Follow the music playing on this PC"));
+            Text(HideId, L.T("截屏 / 录屏时隐藏本窗口", "Hide this window from screenshots / recordings"));
+            Text(201, L.T("模式", "Mode")); Text(202, L.T("篮球", "Ball"));
+            Text(203, L.T("速度", "Speed")); Text(204, L.T("幅度", "Size"));
+            Text(205, L.T("数量", "Number")); Text(206, L.T("语言", "Language"));
+            Text(207, L.T("Esc：立刻恢复桌面", "Press Esc to restore instantly"));
+            var modes = new string[DanceModes.All.Length];
+            for (int i = 0; i < modes.Length; i++) modes[i] = DanceModes.Title(DanceModes.All[i]);
+            Items(ModeId, modes, Array.IndexOf(DanceModes.All, controller.Mode));
+            Items(LanguageId, new[] { "中文", "English" }, L.Current == Lang.Zh ? 0 : 1);
+            LayoutControls();
         }
-
-        void KeepOnScreen()
+        finally { updating = false; }
+    }
+    public void ReloadBallMenu()
+    {
+        updating = true;
+        try
         {
-            try
+            var names = controller.CandidateNames();
+            names.Insert(0, L.T("自动（第一个图标）", "Auto (first icon)"));
+            int index = controller.BallName.Length == 0 ? 0 : names.FindIndex(1, n => DesktopLoader.Matches(n, controller.BallName));
+            if (index < 0) { names.Add(controller.BallName); index = names.Count - 1; }
+            Items(BallId, names.ToArray(), index);
+        }
+        finally { updating = false; }
+    }
+    public void Refresh()
+    {
+        updating = true;
+        try
+        {
+            var state = controller.State;
+            Text(StartId, state == DanceState.Paused ? L.T("继续", "Resume") : L.T("开始蹦迪", "Start"));
+            Native.EnableWindow(controls[StartId], state == DanceState.Idle || state == DanceState.Paused);
+            Native.EnableWindow(controls[PauseId], state == DanceState.Running);
+            Native.EnableWindow(controls[RestoreId], state != DanceState.Idle);
+            SetSelection(ModeId, Array.IndexOf(DanceModes.All, controller.Mode));
+            SetChecked(AutoId, controller.AutoSwitch); SetChecked(NamesId, controller.ShowLabels);
+            SetChecked(MusicId, controller.UseSystemAudio);
+            Text(CountLabelId, controller.TargetCount.ToString());
+            Text(StatusId, controller.StatusText + (captureUnsupported ? L.T("\n系统不支持录屏隐藏", "\nCapture exclusion is unavailable") : ""));
+            ResizeToContent();
+        }
+        finally { updating = false; }
+    }
+    int MeasureText(int id, int width, nint textFont, int minimum)
+    {
+        nint dc = Native.GetDC(Handle), previous = Native.SelectObject(dc, textFont);
+        try
+        {
+            var rect = new RECT { Right = Px(width) };
+            Native.DrawText(dc, Text(id), -1, ref rect, 0xc10); // word wrap, calculate, literal '&'
+            return Math.Max(minimum, (int)Math.Ceiling((rect.Bottom - rect.Top) / scale));
+        }
+        finally { Native.SelectObject(dc, previous); Native.ReleaseDC(Handle, dc); }
+    }
+    void Move(int id, int x, int y, int width, int height)
+    {
+        Native.SetWindowPos(controls[id], 0, Px(x), Px(y), Px(width), Px(height),
+            Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+    }
+    void LayoutControls()
+    {
+        bool english = L.Current == Lang.En;
+        clientWidth = english ? 344 : 324;
+        int cap = english ? 62 : 38, x = 16 + cap, right = clientWidth - 16;
+        Move(201, 16, 51, cap, 22);
+        Move(202, 16, 83, cap, 22);
+        Move(ModeId, x, 48, 110, 220);
+        Move(AutoId, x + 120, 48, right - x - 120, 22);
+        Move(BallId, x, 80, right - x, 260);
+        int musicHeight = MeasureText(MusicId, right - 36, font, 22);
+        Move(MusicId, 16, 110, right - 16, musicHeight);
+        int speedY = 110 + musicHeight + 2, ampY = speedY + 26, countY = ampY + 26;
+        Move(203, 16, speedY + 3, cap, 22);
+        Move(204, 16, ampY + 3, cap, 22);
+        Move(205, 16, countY + 3, cap, 22);
+        Move(SpeedId, x, speedY, right - x, 22);
+        Move(AmpId, x, ampY, right - x, 22);
+        int namesWidth = english ? 58 : 64, numberX = right - namesWidth - 30;
+        Move(CountId, x, countY, numberX - x - 6, 22);
+        Move(CountLabelId, numberX, countY + 2, 22, 22);
+        Move(NamesId, right - namesWidth, countY, namesWidth, 22);
+        int hideY = countY + 26, hideHeight = MeasureText(HideId, right - 36, smallFont, 22);
+        Move(HideId, 16, hideY, right - 16, hideHeight);
+        int languageY = hideY + hideHeight + 8;
+        Move(206, 16, languageY + 3, cap, 22);
+        Move(LanguageId, x, languageY, 110, 120);
+        int hintY = languageY + 32;
+        Move(207, 16, hintY, right - 16, 18);
+        statusY = hintY + 24;
+        statusHeight = -1;
+        ResizeToContent();
+        Native.InvalidateRect(Handle, 0, true);
+    }
+    void ResizeToContent()
+    {
+        if (clientWidth == 0) return;
+        int height = MeasureText(StatusId, clientWidth - 32, smallFont, 14);
+        if (height == statusHeight) return;
+        statusHeight = height;
+        Move(StatusId, 16, statusY, clientWidth - 32, height);
+        var bounds = new RECT { Right = Px(clientWidth), Bottom = Px(statusY + height + 14) };
+        if (!Native.AdjustWindowRectExForDpi(ref bounds, WindowStyle, false, ExtendedStyle, (uint)Px(96)))
+            throw new System.ComponentModel.Win32Exception();
+        Native.GetWindowRect(Handle, out RECT previous);
+        var screen = ScreenInfo.Read();
+        int width = bounds.Right - bounds.Left, outerHeight = bounds.Bottom - bounds.Top;
+        int x = Math.Max(screen.WorkX, Math.Min(previous.Left, screen.WorkX + screen.WorkW - width));
+        int y = Math.Max(screen.WorkY, Math.Min(previous.Top, screen.WorkY + screen.WorkH - outerHeight - Px(16)));
+        Native.SetWindowPos(Handle, 0, x, y, width, outerHeight, Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+        Native.InvalidateRect(Handle, 0, true);
+    }
+    void ApplyCaptureVisibility()
+    {
+        bool ok = Native.SetWindowDisplayAffinity(Handle, settings.HidePanelFromCapture ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE);
+        captureUnsupported = settings.HidePanelFromCapture && !ok;
+    }
+    void ProcessSelection(int id)
+    {
+        int index = Selection(id);
+        if (id == ModeId && index >= 0 && index < DanceModes.All.Length)
+            controller.Mode = DanceModes.All[index];
+        else if (id == BallId && index >= 0 && index < choices[id].Length)
+        {
+            controller.BallName = settings.BallName = index == 0 ? "" : choices[id][index];
+            settings.Save();
+        }
+        else if (id == LanguageId && (index == 0 || index == 1))
+        {
+            L.Current = index == 1 ? Lang.En : Lang.Zh;
+            settings.Language = L.Code(L.Current); settings.Save();
+            ApplyLanguage(); ReloadBallMenu();
+        }
+        Refresh();
+    }
+    void Command(int id, int notification)
+    {
+        if (updating) return;
+        if (notification == 0)
+        {
+            switch (id)
             {
-                if (WindowState != WindowState.Normal) return;
-                Rect wa = SystemParameters.WorkArea;
-                if (Top + ActualHeight > wa.Bottom) Top = Math.Max(wa.Top, wa.Bottom - ActualHeight - 16);
-                if (Left + ActualWidth > wa.Right) Left = Math.Max(wa.Left, wa.Right - ActualWidth - 16);
+                case StartId: controller.Start(); break;
+                case PauseId: controller.TogglePause(); break;
+                case RestoreId: controller.Stop(true); break;
+                case AutoId: controller.AutoSwitch = Checked(id); break;
+                case MusicId: controller.UseSystemAudio = settings.FollowSystemAudio = Checked(id); settings.Save(); break;
+                case NamesId: controller.ShowLabels = Checked(id); break;
+                case HideId: settings.HidePanelFromCapture = Checked(id); settings.Save(); ApplyCaptureVisibility(); break;
+                default: return;
             }
-            catch (Exception ex) { Log.Write("挪控制窗口出错：" + ex.Message); }
-        }
-
-        public void Refresh()
-        {
-            updating = true;
-            try
-            {
-                DanceState st = c.State;
-                startBtn.Content = st == DanceState.Paused ? L.T("继续", "Resume") : L.T("开始蹦迪", "Start");
-                startBtn.IsEnabled = st == DanceState.Idle || st == DanceState.Paused;
-                pauseBtn.IsEnabled = st == DanceState.Running;
-                restoreBtn.IsEnabled = st != DanceState.Idle;
-                modeBox.SelectedIndex = Array.IndexOf(DanceModes.All, c.Mode);
-                autoChk.IsChecked = c.AutoSwitch;
-                labelChk.IsChecked = c.ShowLabels;
-                sysChk.IsChecked = c.UseSystemAudio;
-                countLabel.Text = c.TargetCount.ToString();
-                string text = c.StatusText;
-                if (hideUnsupported)
-                    text += "\n" + L.T("这台电脑的系统不支持「录屏时隐藏本窗口」（需要 Windows 10 2004 或更新）",
-                                       "This version of Windows cannot hide this window from recordings (needs Windows 10 version 2004 or newer)");
-                status.Text = text;
-            }
-            finally { updating = false; }
-        }
-
-        void ReloadBallMenu()
-        {
-            updating = true;
-            try
-            {
-                ballBox.Items.Clear();
-                ballBox.Items.Add(L.T("自动（第一个图标）", "Auto (first icon)"));
-                List<string> names = c.CandidateNames();
-                foreach (string n in names) ballBox.Items.Add(n);
-                int sel = 0;
-                string key = c.BallName;
-                if (key.Length > 0)
-                {
-                    int i = names.FindIndex(n => DesktopLoader.Matches(n, key));
-                    if (i >= 0) sel = i + 1;
-                    else
-                    {
-                        // 上次选的那个现在不在列表里（比如数量调小了）：保留这个选择，开始时会单独把它补进来
-                        ballBox.Items.Add(key);
-                        sel = ballBox.Items.Count - 1;
-                    }
-                }
-                ballBox.SelectedIndex = sel;
-            }
-            finally { updating = false; }
-        }
-
-        /// <summary>默认可以被截屏；勾上后全屏录制时本窗口不会入镜（Windows 10 2004 及以上）。</summary>
-        void ApplyCaptureVisibility()
-        {
-            try
-            {
-                IntPtr h = new WindowInteropHelper(this).Handle;
-                if (h == IntPtr.Zero) return;
-                bool hide = settings.HidePanelFromCapture;
-                bool ok = Native.SetWindowDisplayAffinity(h, hide ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE);
-                hideUnsupported = hide && !ok;
-                if (hide) Log.Write("录屏时隐藏控制窗口：" + (ok ? "已开启" : "系统不支持"));
-            }
-            catch (Exception ex) { Log.Write("设置录屏隐藏出错：" + ex.Message); }
-        }
-
-        /// <summary>
-        /// 只给自检用：不显示窗口，按指定语言把面板内容排一遍版、画成一张图，
-        /// 并检查有没有哪一行（不会自动换行的那些）比窗口里能放的宽度还宽——那样右边的字会被截掉。
-        /// 不保存语言设置。
-        /// </summary>
-        public BitmapSource SelfTestRender(Lang lang, List<string> notes)
-        {
-            L.Current = lang;
-            ApplyLanguage();
-            ReloadBallMenu();
             Refresh();
-            var root = (StackPanel)Content;
-            double w = Width - 16;                                   // 窗口宽度减去左右边框，大约就是里面能用的宽度
-            double avail = w - root.Margin.Left - root.Margin.Right;
-            int row = 0, tooWide = 0;
-            foreach (UIElement child in root.Children)
-            {
-                row++;
-                if (!(child is Panel)) continue;                     // 勾选项、提示、状态文字会自己换行，不用查
-                child.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                if (child.DesiredSize.Width > avail + 0.5)
-                {
-                    tooWide++;
-                    notes.Add("第 " + row + " 行需要 " + child.DesiredSize.Width.ToString("0") + " 宽，窗口里只有 " + avail.ToString("0"));
-                }
-            }
-            if (tooWide == 0) notes.Add("每一行都放得下（可用宽度 " + avail.ToString("0") + "）");
-            root.Background = Brushes.White;
-            root.Measure(new Size(w, double.PositiveInfinity));
-            double h = Math.Max(1, root.DesiredSize.Height);
-            root.Arrange(new Rect(0, 0, w, h));
-            root.UpdateLayout();
-            var bmp = new RenderTargetBitmap((int)Math.Ceiling(w), (int)Math.Ceiling(h), 96, 96, PixelFormats.Pbgra32);
-            bmp.Render(root);
-            bmp.Freeze();
-            return bmp;
+            return;
         }
+        // A real mouse selection sends CBN_SELENDOK (9) and CBN_SELCHANGE (1).
+        // Process both; never refresh on CBN_CLOSEUP (8), because that would
+        // overwrite the pending selection before the combo sends CBN_SELCHANGE.
+        if ((notification == 1 || notification == 9) &&
+            (id == ModeId || id == BallId || id == LanguageId))
+            ProcessSelection(id);
+    }
+    protected override nint WndProc(uint msg, nint wp, nint lp)
+    {
+        if (msg == 0x138 || msg == 0x135 || msg == 0x133 || msg == 0x134)
+        {
+            uint color = 0;
+            if (controls.TryGetValue(StatusId, out nint status) && lp == status) color = 0x696969;
+            else
+                for (int id = 201; id <= 206; id++)
+                    if (controls.TryGetValue(id, out nint caption) && lp == caption) { color = 0x808080; break; }
+            Native.SetTextColor(wp, color);
+            Native.SetBkColor(wp, 0xffffff);
+            Native.SetBkMode(wp, 1);
+            return Native.GetStockObject(0); // shared WHITE_BRUSH; no per-control gray backgrounds
+        }
+        if (msg == 0x4e && lp != 0)
+        {
+            var header = Marshal.PtrToStructure<Native.NotifyHeader>(lp);
+            if (header.Code == -12 && (header.Id == SpeedId || header.Id == AmpId || header.Id == CountId))
+                return DrawSlider(Marshal.PtrToStructure<Native.CustomDraw>(lp));
+        }
+        if (msg == 0x111) { Command((int)(wp & 0xffff), (int)((wp >> 16) & 0xffff)); return 0; }
+        if (msg == 0x114 && !updating)
+        {
+            if (lp == controls[SpeedId]) controller.Speed = SliderValue(SpeedId);
+            if (lp == controls[AmpId]) controller.Amp = SliderValue(AmpId);
+            if (lp == controls[CountId])
+            {
+                controller.TargetCount = (int)Math.Round(SliderValue(CountId));
+                ReloadBallMenu(); Refresh();
+            }
+            return 0;
+        }
+        return base.WndProc(msg, wp, lp);
+    }
+    nint DrawSlider(Native.CustomDraw draw)
+    {
+        if (draw.Stage == 1) return 0x20; // request item paint notifications
+        if (draw.Stage != 0x10001 || (draw.Item != 2 && draw.Item != 3)) return 0;
+        var rect = draw.Rect;
+        int centerY = (rect.Top + rect.Bottom) / 2;
+        bool thumb = draw.Item == 2, active = (draw.State & 0x41) != 0;
+        if (thumb)
+        {
+            int centerX = (rect.Left + rect.Right) / 2;
+            rect.Left = centerX - Px(4); rect.Right = rect.Left + Px(8);
+            rect.Top = centerY - Px(9); rect.Bottom = rect.Top + Px(18);
+        }
+        else { rect.Top = centerY - Px(1.5); rect.Bottom = rect.Top + Px(3); }
+        nint brush = Native.GetStockObject(18); // DC_BRUSH
+        Native.SetDCBrushColor(draw.DC, thumb ? (active ? 0xe8e8e8u : 0xf0f0f0u) : 0xe9e9e9u);
+        Native.FillRect(draw.DC, rect, brush);
+        Native.SetDCBrushColor(draw.DC, thumb ? 0xa0a0a0u : 0xd1d1d1u);
+        Native.FrameRect(draw.DC, rect, brush);
+        if (thumb && (draw.State & 0x10) != 0)
+        {
+            rect.Left -= 2; rect.Top -= 2; rect.Right += 2; rect.Bottom += 2;
+            Native.DrawFocusRect(draw.DC, rect);
+        }
+        return 4; // keep native input/accessibility; replace only the slider's paint
+    }
+    public override void Close()
+    {
+        if (closed) return;
+        closed = true;
+        controller.Changed -= Refresh;
+        controller.CatalogChanged -= ReloadBallMenu;
+        controller.EmergencyRestore();
+        base.Close();
+        Native.DeleteObject(font);
+        Native.DeleteObject(smallFont);
+        Native.DeleteObject(hintFont);
+        Closed?.Invoke();
     }
 }

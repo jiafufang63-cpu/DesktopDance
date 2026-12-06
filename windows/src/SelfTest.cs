@@ -3,16 +3,13 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Threading;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Threading;
 
 namespace DesktopDance
 {
     /// <summary>
     /// 自检：DesktopDance.exe --selftest &lt;输出文件夹&gt;
     /// 第一部分是纯计算（动作数据、四种队形、节拍检测），有一项不对就返回 1。
-    /// 第二部分是探测这台机器（读桌面、取图标、铺壁纸、离屏画一张图），只记录，不影响结果。
+    /// 第二部分验证原生运行时、桌面 COM 和离屏绘图，失败时同样返回 1。
     /// 不开窗口、不注册热键、不接声卡——那些只能在真人面前的 Windows 上看。
     /// </summary>
     public static class SelfTest
@@ -35,18 +32,22 @@ namespace DesktopDance
             catch (Exception ex) { failed = true; Line("[失败] 计算部分抛出异常：" + ex); }
 
             Line("");
-            Line("== 二、探测这台机器（只记录，不算通过或失败）==");
+            Line("== 二、原生运行时、桌面 COM 与离屏绘图 ==");
             LoadResult? res = null;
             try { res = Probe(); }
             catch (Exception ex) { Line("探测抛出异常：" + ex); }
-            try { Render(outDir, res, clip); }
-            catch (Exception ex) { Line("离屏渲染抛出异常：" + ex); }
-            try { PanelProbe(outDir, res); }
-            catch (Exception ex) { Line("控制窗口排版探测抛出异常：" + ex); }
+            try { LiveTest.Render(outDir, res, clip); }
+            catch (Exception ex) { failed = true; Line("[失败] 原生渲染：" + ex); }
+            Check(!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported, "运行时禁止动态代码（Native AOT）");
+            if (res != null)
+            {
+                Check(res.PositionsFromShell, "原生 COM 能读取桌面图标位置");
+                Check(res.Items.Count > 0 && res.Items.Exists(it => it.Icon != null), "原生 COM 能枚举图标并读取图片");
+            }
             L.Current = Lang.Zh;
 
             Line("");
-            Line(failed ? "结论：计算部分有失败项。" : "结论：计算部分全部通过。窗口层级、热键、系统声音没有在这里测。");
+            Line(failed ? "结论：自检有失败项。" : "结论：计算与原生接口自检全部通过。窗口、热键和系统声音由单独的实跑测试验证。");
             try { File.WriteAllText(Path.Combine(outDir, "selftest.txt"), report.ToString(), new UTF8Encoding(true)); } catch { }
             return failed ? 1 : 0;
         }
@@ -228,41 +229,18 @@ namespace DesktopDance
             return clip;
         }
 
-        /// <summary>
-        /// 不显示窗口，把控制窗口按中文、英文各排一遍版，各存一张图（panel-zh.png / panel-en.png），
-        /// 并记下有没有哪一行比窗口宽。只记录，不算通过或失败——真正显示出来什么样还是要在 Windows 上看。
-        /// </summary>
-        static void PanelProbe(string outDir, LoadResult? res)
-        {
-            var controller = new DanceController(Dispatcher.CurrentDispatcher);
-            var panel = new PanelWindow(controller, new Settings { NoSave = true });
-            // 把刚才探测到的桌面图标告诉它，这样图上的状态文字和篮球菜单就是这台机器上「就绪」时真正会显示的样子
-            if (res != null)
-            {
-                var cat = new NameCatalog();
-                foreach (DancerItem it in res.Items) (it.IsGuest ? cat.Guests : cat.Desktop).Add(it.Name);
-                controller.SelfTestSetCatalog(cat);
-            }
-            foreach (Lang lg in new[] { Lang.Zh, Lang.En })
-            {
-                var notes = new List<string>();
-                BitmapSource bmp = panel.SelfTestRender(lg, notes);
-                string name = "panel-" + L.Code(lg) + ".png";
-                var enc = new PngBitmapEncoder();
-                enc.Frames.Add(BitmapFrame.Create(bmp));
-                using (var fs = File.Create(Path.Combine(outDir, name))) enc.Save(fs);
-                Line("  控制窗口（" + (lg == Lang.Zh ? "中文" : "English") + "）：" + bmp.PixelWidth + "x" + bmp.PixelHeight + "，" + string.Join("；", notes) + "，图片 " + name);
-            }
-            L.Current = Lang.Zh;
-        }
-
+        /// <summary>在独立 STA 上探测桌面和壁纸，不显示窗口。</summary>
         static LoadResult? Probe()
         {
             LoadResult? res = null;
             Exception? err = null;
             var th = new Thread(() =>
             {
-                try { res = DesktopLoader.Load(48, ""); }
+                try
+                {
+                    using var com = new ComApartment();
+                    res = DesktopLoader.Load(48, "");
+                }
                 catch (Exception ex) { err = ex; }
             });
             th.SetApartmentState(ApartmentState.STA);
@@ -285,61 +263,5 @@ namespace DesktopDance
             return res;
         }
 
-        /// <summary>离屏画出每种队形的一帧，存成图片，人可以看一眼对不对。</summary>
-        static void Render(string outDir, LoadResult? res, MotionClip? clip)
-        {
-            double scale = res != null ? res.Screen.Scale : 1;
-            double w = res != null ? res.Screen.MonW / scale : 1920, h = res != null ? res.Screen.MonH / scale : 1080;
-            double iconDip = res != null ? res.IconDip : 48;
-            var items = new List<DancerItem>();
-            if (res != null) items.AddRange(res.Items);
-            for (int i = items.Count; i < 48; i++) items.Add(new DancerItem { Name = "图标 " + (i + 1), IsGuest = true });
-            Pose[] home = GridHomes(items.Count, w, h);
-            for (int i = 0; i < items.Count; i++)
-            {
-                if (items[i].HasPos) home[i].P = items[i].Home;
-            }
-            var homes = new Vec[items.Count];
-            for (int i = 0; i < items.Count; i++) homes[i] = home[i].P;
-
-            var host = new StageHost(w, h, iconDip, (res != null ? res.CellW : 76) - 6, 1.0, items);
-            host.SetCurtain(res?.Curtain, res != null ? res.CurtainColor : Color.FromRgb(32, 36, 48));
-            host.SetLabelsVisible(true, -1);
-            host.Apply(home);
-            Save(host, Path.Combine(outDir, "0-home.jpg"));
-
-            var rect = new RectD(56, 40 + 48, w - 112, h - 48 - 70);
-            int idx = 1;
-            foreach (DanceMode mode in DanceModes.All)
-            {
-                var ch = new Choreographer { Stage = rect, IconSize = iconDip, Clip = clip, Homes = homes };
-                ch.SetMode(mode, 0, home);
-                var clock = new BeatClock();
-                var silent = new BeatAnalyzer.Features();
-                Pose[] poses = home;
-                double t = 0;
-                for (int f = 0; f < 60 * 14; f++)
-                {
-                    double dt = 1.0 / 60;
-                    t += dt;
-                    double d = clock.Update(dt, t, silent, 1);
-                    poses = ch.Poses(items.Count, new Tempo { Beat = clock.Beat, DBeat = d, Dt = dt, Energy = clock.Energy, Pulse = clock.Pulse });
-                }
-                host.SetLabelsVisible(mode != DanceMode.Figure, -1);
-                host.Apply(poses);
-                Save(host, Path.Combine(outDir, idx + "-" + mode.ToString().ToLowerInvariant() + ".jpg"));
-                idx++;
-            }
-            Line("  离屏渲染：已画出原位和四种队形（" + (int)w + "x" + (int)h + "），图片在输出文件夹里");
-        }
-
-        static void Save(StageHost host, string path)
-        {
-            RenderTargetBitmap bmp = host.RenderToBitmap();
-            var enc = new JpegBitmapEncoder { QualityLevel = 85 };
-            enc.Frames.Add(BitmapFrame.Create(bmp));
-            using var fs = File.Create(path);
-            enc.Save(fs);
-        }
     }
 }

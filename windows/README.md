@@ -8,7 +8,7 @@
 - 一个 exe，不用安装，不要管理员权限。
 
 > **目前的状态（请先看这一段）**
-> Windows 版已在作者自己的 Windows 10 笔记本上实测过（桌面 55 个图标）。**Windows 11 还没试过。**
+> Windows 版已统一为 Native AOT。本机已在 Windows build 26100、150% 缩放和 27 个桌面图标的环境验证；其他环境的验证范围见 [测试记录](NATIVE-AOT-TEST-RESULTS.md)。
 > 还没核对过的情况写在下面的「已知限制」和「还没验证的」里。遇到任何不对劲，按 `Esc` 就能回到原样的桌面。
 
 ## 下载
@@ -17,14 +17,14 @@
 
 1. 点这里直接下载：[DesktopDance-win.exe](https://github.com/jiafufang63-cpu/DesktopDance/releases/download/win-v1.0/DesktopDance-win.exe)
    （或者到本仓库的 [Releases](https://github.com/jiafufang63-cpu/DesktopDance/releases) 页面找 `DesktopDance-win.exe`）。
-2. 文件大约 60～80 MB——里面自带了运行库，所以**不用**另外安装 .NET 之类的东西。放在哪个文件夹都行。
+2. 当前源码生成的 .NET 11 原生 exe 约 3.0 MiB，**不用**另外安装 .NET。放在哪个文件夹都行；在线 Release 会在后续 CI 构建测试通过并上传后更新。
 
 ## 第一次打开
 
 1. 双击 `DesktopDance-win.exe`。
 2. Windows 会弹一个大窗口「Windows 已保护你的电脑」。这是因为这个程序没有花钱买微软的签名，不是因为它有问题。
    点 **「更多信息」**，再点下面出现的 **「仍要运行」**。只有第一次需要这样。
-3. 第一次启动要等几秒（它在解开自带的运行库）。之后屏幕左下角会出现一个小控制窗口。
+3. 屏幕左下角会出现一个小控制窗口。原生 exe 启动时不需要解压 .NET 运行库。
 4. 点 **「开始蹦迪」**。
 
 个别杀毒软件可能会对没有签名的新程序报警。不放心的话可以自己从源码构建，见最下面。
@@ -82,7 +82,7 @@ Windows 版目前只在作者的一台 Windows 10 笔记本上跑过。下面这
 - 150%、200% 等缩放比例，以及 4K 屏上的流畅度
 - 商店应用（计算器、照片…）的图标借来显示时好不好看
 - 英文界面（English）：是后加的，字有没有被截掉、切换是否顺畅，还没在真机上看过
-- Windows 11（还没有在真的 Windows 11 电脑上跑过。每次构建时，GitHub 的 Windows 机器会自动实跑一轮，见下面「从源码构建」里的 LiveTest；那台机器是服务器版 Windows，和 Windows 11 同一代，但不能代替真机，也测不了声音）
+- 其他 Windows 版本和硬件组合：当前原生版的本机测试范围见 [测试记录](NATIVE-AOT-TEST-RESULTS.md)，GitHub 的 Windows 测试不能代替所有真机环境
 
 测试步骤见 [TESTING.md](TESTING.md)。
 
@@ -103,13 +103,22 @@ Windows 版目前只在作者的一台 Windows 10 笔记本上跑过。下面这
 
 ## 从源码构建
 
-不想用现成的 exe，可以自己构建。需要一台 Windows 电脑和 [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)：
+Windows 版使用 C#、Win32 控件、GDI+ 和 WASAPI，默认发布为 .NET 11 Native AOT，并采用体积优先优化。需要 Windows x64、.NET 11 SDK，以及包含 MSVC x64 和 Windows SDK 的 C++ Build Tools；SDK 版本由仓库根目录的 `global.json` 指定。
 
-```bash
-dotnet publish windows/DesktopDance.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
+在仓库根目录执行：
+
+```powershell
+pwsh -File windows/build-native.ps1
+pwsh -File windows/test-native.ps1 -Live
 ```
 
-生成的 `publish\DesktopDance.exe` 就是成品。仓库里的 [GitHub Actions 流程](../.github/workflows/windows-build.yml) 做的是同一件事。
+生成 `windows/artifacts/native/DesktopDance.exe`。也可以直接使用项目默认配置发布：
+
+```powershell
+dotnet publish windows/DesktopDance.csproj -c Release -o windows/artifacts/native
+```
+
+详细说明见 [NATIVE-AOT.md](NATIVE-AOT.md)。[GitHub Actions 流程](../.github/workflows/windows-build.yml) 使用同一套脚本，测试通过后按原有规则上传 `DesktopDance-win.exe`。
 
 代码怎么分的：
 
@@ -117,9 +126,13 @@ dotnet publish windows/DesktopDance.csproj -c Release -r win-x64 --self-containe
 | --- | --- |
 | [src/Choreo.cs](src/Choreo.cs) | 四种队形和舞步，每个模式一个函数（想改动作改这里） |
 | [src/MotionClip.cs](src/MotionClip.cs) | 读动作数据、补洞、平滑、循环 |
-| [src/Audio.cs](src/Audio.cs) | 鼓点检测、节拍时钟、听系统声音 |
+| [src/Beat.cs](src/Beat.cs) | 鼓点检测和节拍时钟 |
+| [src/Audio.cs](src/Audio.cs) | 原生 WASAPI 系统声音回环采集 |
 | [src/Desktop.cs](src/Desktop.cs) | 读桌面图标的位置 / 名字 / 图片，借应用图标，铺壁纸遮罩 |
-| [src/Stage.cs](src/Stage.cs) | 舞台窗口和画面 |
+| [src/Stage.cs](src/Stage.cs) | 舞台窗口和图标姿态绘制 |
+| [src/Graphics.cs](src/Graphics.cs) | GDI+ 图片、DIB 缓冲和壁纸遮罩 |
+| [src/Shell.cs](src/Shell.cs) | 只读桌面与应用图标的显式 COM 接口 |
+| [src/Windowing.cs](src/Windowing.cs) | Win32 消息循环、窗口 API 和 UI 调度器 |
 | [src/Controller.cs](src/Controller.cs) | 开始 / 暂停 / 恢复的总控 |
 | [src/Panel.cs](src/Panel.cs) | 控制窗口 |
 | [src/HotKeys.cs](src/HotKeys.cs) | `Esc` 热键 |
@@ -130,6 +143,6 @@ dotnet publish windows/DesktopDance.csproj -c Release -r win-x64 --self-containe
 
 创意来自 LXG 的 Windows 软件「桌面蹦迪」。那个软件没有公开源码；这里是用 C# 从零写的独立实现，没有使用它的任何代码或文件。
 
-听系统声音用了第三方库 [NAudio](https://github.com/naudio/NAudio)（MIT 许可，声明全文见 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)）。
+系统声音采集直接调用 Windows WASAPI，不需要第三方音频包。第三方声明见 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。
 
 © 2026 Jennifer Fang。采用 [PolyForm Noncommercial 1.0.0](../LICENSE) 许可：个人和非商业用途可以免费使用、修改、分享，需保留署名和许可说明；**不允许任何商业用途**。需要商业授权请在本仓库提 Issue 联系作者。

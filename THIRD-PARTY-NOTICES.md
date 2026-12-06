@@ -1,12 +1,13 @@
 # Third-party notices
 
 DesktopDance itself is licensed under the PolyForm Noncommercial License 1.0.0 (see [LICENSE](LICENSE)).
-The Windows build bundles the following third-party component, which remains under its own license.
+The current Windows build uses Native AOT and Windows system APIs, with no third-party audio package.
+The notice below is retained for previously distributed Windows releases that bundled this component.
 The Mac build uses only Apple system frameworks.
 
 ## NAudio
 
-<https://github.com/naudio/NAudio> (NAudio.Wasapi and its dependencies), used to hear the system audio output. MIT License.
+<https://github.com/naudio/NAudio> (NAudio.Wasapi and its dependencies), used by earlier Windows releases to hear the system audio output. It is not included in the current build. MIT License.
 
 ```
 Copyright 2020 Mark Heath

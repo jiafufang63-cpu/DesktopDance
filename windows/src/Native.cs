@@ -42,7 +42,7 @@ namespace DesktopDance
     /// 用到的 Windows API。只有「读」和「管自己的窗口」两类：
     /// 没有任何一个调用会移动、隐藏、改名桌面图标，或者改系统设置。
     /// </summary>
-    internal static class Native
+    internal static partial class Native
     {
         public const int GWL_EXSTYLE = -20;
         public const long WS_EX_TOOLWINDOW = 0x00000080L;
@@ -140,19 +140,12 @@ namespace DesktopDance
 
         // ---- 外壳（shell32）：只用来「问」名字和图标 ----
 
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-        public static extern int SHCreateItemFromParsingName(string pszPath, IntPtr pbc, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IShellItem? ppv);
-
-        [DllImport("shell32.dll")]
-        public static extern int SHCreateItemFromIDList(IntPtr pidl, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IShellItem? ppv);
 
         [DllImport("shell32.dll")]
         public static extern int SHGetNameFromIDList(IntPtr pidl, uint sigdnName, out IntPtr ppszName);
     }
 
-    // ================= COM 接口 =================
-    // 每个接口只调用「读」的方法。排在中间、会改东西的方法只留了占位（名字以 _ 开头），
-    // 整个程序里没有任何地方调用它们；占位只是为了让后面的方法排在正确的位置上。
+    // 只读外壳接口的标识；显式 COM vtable 实现在 Shell.cs。
 
     internal static class ShellGuids
     {
@@ -167,89 +160,4 @@ namespace DesktopDance
         public const int SIIGBF_RESIZETOFIT = 0, SIIGBF_ICONONLY = 4;
     }
 
-    [ComImport, Guid("85CB6900-4D95-11CF-960C-0080C7F4EE85"), InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
-    internal interface IShellWindows
-    {
-        [return: MarshalAs(UnmanagedType.IDispatch)]
-        object? FindWindowSW([MarshalAs(UnmanagedType.Struct)] ref object? pvarLoc, [MarshalAs(UnmanagedType.Struct)] ref object? pvarLocRoot,
-                             int swClass, out int phwnd, int swfwOptions);
-    }
-
-    [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IComServiceProvider
-    {
-        [PreserveSig]
-        int QueryService(ref Guid guidService, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object? ppvObject);
-    }
-
-    [ComImport, Guid("000214E2-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IShellBrowser
-    {
-        // IOleWindow
-        [PreserveSig] int GetWindow(out IntPtr phwnd);
-        void _ContextSensitiveHelp();
-        // IShellBrowser
-        void _InsertMenusSB();
-        void _SetMenuSB();
-        void _RemoveMenusSB();
-        void _SetStatusTextSB();
-        void _EnableModelessSB();
-        void _TranslateAcceleratorSB();
-        void _BrowseObject();
-        void _GetViewStateStream();
-        void _GetControlWindow();
-        void _SendControlMsg();
-        [PreserveSig] int QueryActiveShellView([MarshalAs(UnmanagedType.IUnknown)] out object? ppshv);
-    }
-
-    [ComImport, Guid("000214E3-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IShellView
-    {
-        // IOleWindow —— 只用这一个
-        [PreserveSig] int GetWindow(out IntPtr phwnd);
-    }
-
-    [ComImport, Guid("cde725b0-ccc9-4519-917e-325d72fab4ce"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IFolderView
-    {
-        [PreserveSig] int GetCurrentViewMode(out uint pViewMode);
-        void _SetCurrentViewMode();                                   // 占位，从不调用
-        [PreserveSig] int GetFolder(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object? ppv);
-        [PreserveSig] int Item(int iItemIndex, out IntPtr ppidl);
-        [PreserveSig] int ItemCount(uint uFlags, out int pcItems);
-        [PreserveSig] int Items(uint uFlags, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object? ppv);
-        [PreserveSig] int GetSelectionMarkedItem(out int piItem);
-        [PreserveSig] int GetFocusedItem(out int piItem);
-        [PreserveSig] int GetItemPosition(IntPtr pidl, out POINT ppt);
-        [PreserveSig] int GetSpacing(out POINT ppt);
-        [PreserveSig] int GetDefaultSpacing(out POINT ppt);
-        [PreserveSig] int GetAutoArrange();
-        void _SelectItem();                                           // 占位，从不调用
-        void _SelectAndPositionItems();                               // 占位，从不调用（这是唯一能移动图标的方法）
-    }
-
-    [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IShellItem
-    {
-        [PreserveSig] int BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object? ppv);
-        [PreserveSig] int GetParent([MarshalAs(UnmanagedType.Interface)] out IShellItem? ppsi);
-        [PreserveSig] int GetDisplayName(uint sigdnName, out IntPtr ppszName);
-        [PreserveSig] int GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
-        [PreserveSig] int Compare([MarshalAs(UnmanagedType.Interface)] IShellItem psi, uint hint, out int piOrder);
-    }
-
-    [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IShellItemImageFactory
-    {
-        [PreserveSig] int GetImage(SIZE size, int flags, out IntPtr phbm);
-    }
-
-    [ComImport, Guid("70629033-e363-4a28-a567-0db78006e6d7"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IEnumShellItems
-    {
-        [PreserveSig] int Next(uint celt, [MarshalAs(UnmanagedType.Interface)] out IShellItem? rgelt, out uint pceltFetched);
-        [PreserveSig] int Skip(uint celt);
-        [PreserveSig] int Reset();
-        [PreserveSig] int Clone([MarshalAs(UnmanagedType.Interface)] out IEnumShellItems? ppenum);
-    }
 }
